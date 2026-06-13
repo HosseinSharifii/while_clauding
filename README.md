@@ -37,18 +37,23 @@ the music is 100% original and yours.
 
 ---
 
-## Recording a video for YouTube
+## Making a video for YouTube
 
-1. Open a scene in **Chrome** (works best).
-2. Press **F11** for fullscreen and wait a moment for the scene to settle.
-3. Click the **▶ while ( clauding )** button to start the music.
-4. Record your screen for as long as you want:
-   - **macOS** — QuickTime → File → New Screen Recording
-   - **Windows** — `Win + G` (Xbox Game Bar) → Record
-   - **Any OS** — [OBS Studio](https://obsproject.com/) → Display Capture
-5. Export as MP4 (H.264, 1080p) and upload.
+There's a scripted pipeline that captures a scene to a clean MP4 and stretches it
+to any length — no screen-recording, no manual settings. See **[PUBLISHING.md](PUBLISHING.md)**
+for the full protocol. The short version:
 
-Tip: 1-hour minimum videos perform best for focus/ambient channels — the algorithm
+```bash
+cd tools && npm install && cd ..                          # one-time
+node tools/record.js 02 --minutes 15 --headful            # smooth 15-min master
+tools/loop-to-length.sh out/02-pixel-city-15m.mp4 3       # → 3-hour upload
+```
+
+`record.js` taps each scene's canvas and live audio generically (no per-scene
+changes) and encodes to YouTube's spec: H.264 1080p60, yuv420p, audio normalized
+to −14 LUFS. A manual **OBS** fallback is documented in PUBLISHING.md too.
+
+Tip: 1-hour+ videos perform best for focus/ambient channels — the algorithm
 rewards long watch time.
 
 ---
@@ -75,6 +80,12 @@ while-clauding/
 │   ├── 01-pixel-earth.html
 │   ├── 02-pixel-city.html
 │   └── 03-pixel-city-closeup.html
+├── tools/                      capture/encode pipeline
+│   ├── record.js               scene → MP4 (canvas + live audio → ffmpeg)
+│   ├── loop-to-length.sh       extend a master to N hours
+│   └── package.json
+├── out/                        rendered videos (git-ignored)
+├── PUBLISHING.md               the scene → YouTube protocol
 ├── README.md
 ├── LICENSE
 └── .gitignore

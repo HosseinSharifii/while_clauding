@@ -1,0 +1,16 @@
+{
+  "name": "while-clauding-tools",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Capture/encode pipeline for while.clauding scenes",
+  "type": "commonjs",
+  "bin": {
+    "record": "./record.js"
+  },
+  "scripts": {
+    "record": "node record.js"
+  },
+  "dependencies": {
+    "puppeteer": "^23.0.0"
+  }
+}
