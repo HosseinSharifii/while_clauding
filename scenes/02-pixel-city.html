@@ -1,0 +1,890 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>pixel city — while.clauding</title>
+<style>
+  * { margin:0; padding:0; box-sizing:border-box; }
+  html, body { width:100%; height:100%; overflow:hidden; background:#000; cursor:none;
+               display:flex; align-items:center; justify-content:center; }
+  canvas {
+    image-rendering:pixelated; image-rendering:crisp-edges;
+    /* lock 16:9 — fills width or height, letterboxes the rest */
+    width:100vw; height:56.25vw;            /* 16:9 from width */
+    max-height:100vh; max-width:177.78vh;   /* 16:9 from height */
+  }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+
+<div id="start-btn" onclick="startMusic()" style="
+  position:fixed; inset:0; z-index:100;
+  display:flex; align-items:center; justify-content:center;
+  cursor:pointer; transition:opacity 1s ease;
+">
+  <div style="
+    font-family:'Courier New',monospace; font-size:11px; letter-spacing:0.45em;
+    color:rgba(255,255,255,0.45); text-transform:uppercase;
+    border:1px solid rgba(255,255,255,0.15); padding:11px 28px; border-radius:30px;
+  ">▶ &nbsp; while ( clauding )</div>
+</div>
+
+<script>
+const W = 1920;   // fixed 16:9 for YouTube
+const H = 1080;
+const P = 4;      // bigger cells = zoomed-in pixel look
+const COLS = Math.floor(W / P);
+const ROWS = Math.floor(H / P);
+
+const canvas = document.getElementById('c');
+canvas.width = W; canvas.height = H;
+const ctx = canvas.getContext('2d');
+const img = ctx.createImageData(W, H);
+const px  = img.data;
+for (let i = 3; i < px.length; i += 4) px[i] = 255;
+
+let T = 0;
+let AUDIO_ENERGY = 0;
+
+const BAYER = [0,8,2,10,12,4,14,6,3,11,1,9,15,7,13,5];
+const dither = (x, y) => BAYER[((y & 3) << 2) | (x & 3)] / 16;
+
+function setCell(cx, cy, v) {
+  if (cx < 0 || cx >= COLS || cy < 0 || cy >= ROWS) return;
+  const gx = cx * P, gy = cy * P;
+  const b = Math.floor(Math.max(0, Math.min(1, v)) * 255);
+  for (let dy = 0; dy < P; dy++) {
+    const row = (gy + dy) * W;
+    for (let dx = 0; dx < P; dx++) {
+      const i = (row + gx + dx) * 4;
+      if (i >= 0 && i + 2 < px.length) px[i] = px[i+1] = px[i+2] = b;
+    }
+  }
+}
+
+function makeRng(s) {
+  let x = s;
+  return () => { x = (x*1664525+1013904223)>>>0; return x/4294967296; };
+}
+
+// ════════════════════════════════════════
+// LAYOUT
+//   sky        : 0 .. SKYLINE_BASE
+//   skyline    : buildings stand on SKYLINE_BASE
+//   road band  : ROAD_TOP .. ROAD_BOTTOM (elevated highway in front)
+// ════════════════════════════════════════
+const SKYLINE_BASE = Math.floor(ROWS * 0.74);
+const ROAD_TOP     = Math.floor(ROWS * 0.80);
+const ROAD_BOTTOM  = Math.floor(ROWS * 0.97);
+const LANE_1_Y     = Math.floor(ROWS * 0.845);  // far lane — cars going right
+const LANE_2_Y     = Math.floor(ROWS * 0.915);  // near lane — cars going left (bigger cars)
+
+// ════════════════════════════════════════
+// SKYLINE — clean, deliberate buildings
+// ════════════════════════════════════════
+
+// Background layer: dim haze towers
+const BG_BUILDINGS = (() => {
+  const rng = makeRng(77);
+  const list = [];
+  let x = -4;
+  while (x < COLS + 4) {
+    const w = 10 + Math.floor(rng() * 14);
+    const h = Math.floor(ROWS * (0.12 + rng() * 0.22));
+    list.push({ x, w, h });
+    x += w + 2 + Math.floor(rng() * 4);
+  }
+  return list;
+})();
+
+// Foreground: fewer, larger, cleaner towers — 3 architecture styles
+// arch 0 = modern glass grid | arch 1 = classic masonry w/ cornice | arch 2 = setback tower
+const FG_BUILDINGS = (() => {
+  const rng = makeRng(42);
+  const list = [];
+  let x = 2;
+  let madeLandmark = false;
+  while (x < COLS - 12) {
+    const w = 22 + Math.floor(rng() * 18);
+    let h = Math.floor(ROWS * (0.20 + rng() * 0.32));
+    const arch = Math.floor(rng() * 3);
+    // One landmark tower — tallest in the skyline, near center-right
+    let landmark = false;
+    if (!madeLandmark && x > COLS * 0.5 && x < COLS * 0.72) {
+      h = Math.floor(ROWS * 0.58);
+      landmark = true;
+      madeLandmark = true;
+    }
+    list.push({
+      x, w, h, arch, landmark,
+      hasAntenna:    !landmark && rng() < 0.25 && h > ROWS * 0.32,
+      hasWaterTower: arch === 1 && rng() < 0.6,         // classic buildings get water towers
+      hasHvac:       arch === 0 && rng() < 0.6,         // modern ones get HVAC boxes
+      hasBillboard:  false,                             // assigned after
+      facade: 0.26 + rng() * 0.14,
+      seed: Math.floor(rng() * 99999),
+    });
+    x += w + 4 + Math.floor(rng() * 8);
+  }
+  // One billboard on a mid-height building in the left half
+  const bb = list.filter(b => b.x < COLS * 0.45 && b.h > ROWS * 0.24 && b.h < ROWS * 0.4);
+  if (bb.length) bb[Math.floor(bb.length/2)].hasBillboard = true;
+  return list;
+})();
+
+// Construction crane — far right of skyline
+const CRANE = (() => {
+  const last = FG_BUILDINGS[FG_BUILDINGS.length - 1];
+  return {
+    x: Math.min(COLS - 30, last.x + last.w + 8),
+    baseY: SKYLINE_BASE,
+    h: Math.floor(ROWS * 0.40),       // mast height
+    jib: 26,                          // horizontal arm length
+    counterJib: 9,
+  };
+})();
+
+// ── Windows: aligned grids per building ──
+const WINDOWS = [];
+FG_BUILDINGS.forEach(b => {
+  const rng = makeRng(b.seed);
+  const top = SKYLINE_BASE - b.h;
+  // Regular grid: window every 4 cols, every 5 rows, 2-cell margins
+  for (let wy = top + 3; wy < SKYLINE_BASE - 3; wy += 5) {
+    for (let wx = b.x + 3; wx < b.x + b.w - 3; wx += 4) {
+      const r = rng();
+      let mode;
+      if      (r < 0.40) mode = 0;   // dark
+      else if (r < 0.78) mode = 1;   // steady
+      else if (r < 0.93) mode = 3;   // worker (toggles)
+      else               mode = 2;   // blinker
+      if (mode === 0) continue;
+      WINDOWS.push({
+        cx: wx, cy: wy, w: 2, mode,
+        bright: 0.55 + rng() * 0.40,
+        phase: rng() * Math.PI * 2,
+        speed: 0.0015 + rng() * 0.003,
+        toggleAt: 600 + Math.floor(rng() * 3000),
+        on: rng() < 0.75,
+      });
+    }
+  }
+});
+
+// ════════════════════════════════════════
+// SMOKER — rooftop person on a chosen building
+// ════════════════════════════════════════
+// Pick a mid-height building near the left-center third
+const SMOKER_BLDG = FG_BUILDINGS.reduce((best, b) => {
+  const cx = b.x + b.w / 2;
+  const targetX = COLS * 0.34;
+  const score = Math.abs(cx - targetX) + Math.abs(b.h - ROWS * 0.34) * 0.5;
+  return (!best || score < best.score) ? { b, score } : best;
+}, null).b;
+
+const SMOKER = {
+  cx: SMOKER_BLDG.x + SMOKER_BLDG.w - 5,           // near right edge of roof
+  roofY: SKYLINE_BASE - SMOKER_BLDG.h,             // standing on roof
+  dragPhase: 0,        // cigarette drag cycle
+};
+const SMOKE_PARTICLES = [];
+
+function drawSmoker() {
+  const { cx, roofY } = SMOKER;
+  // Figure: 5 cells tall, leaning against railing
+  // head
+  setCell(cx, roofY - 5, 0.70);
+  // body
+  setCell(cx, roofY - 4, 0.45);
+  setCell(cx, roofY - 3, 0.45);
+  // legs
+  setCell(cx, roofY - 2, 0.40);
+  setCell(cx, roofY - 1, 0.40);
+  // arm out (holding cigarette) — extends right on drag, down at rest
+  SMOKER.dragPhase += 0.004;
+  const dragging = Math.sin(SMOKER.dragPhase) > 0.82;  // periodic drag
+
+  let emberX, emberY;
+  if (dragging) {
+    // arm raised to mouth
+    setCell(cx + 1, roofY - 5, 0.40);
+    emberX = cx + 1; emberY = roofY - 5;
+  } else {
+    // arm lowered
+    setCell(cx + 1, roofY - 4, 0.40);
+    emberX = cx + 2; emberY = roofY - 4;
+  }
+
+  // Cigarette ember — bright when dragging, dim otherwise
+  const emberBright = dragging ? 1.0 : 0.45 + 0.1 * Math.sin(T * 0.1);
+  setCell(emberX, emberY, emberBright);
+
+  // Spawn smoke on/after drag
+  if (dragging && Math.random() < 0.25) {
+    SMOKE_PARTICLES.push({
+      x: emberX + 0.5, y: emberY - 0.5,
+      vx: 0.02 + Math.random() * 0.04,
+      vy: -0.05 - Math.random() * 0.05,
+      life: 1.0,
+      decay: 0.004 + Math.random() * 0.004,
+    });
+  }
+  // Ambient wisp from idle cigarette
+  if (!dragging && Math.random() < 0.06) {
+    SMOKE_PARTICLES.push({
+      x: emberX, y: emberY - 0.5,
+      vx: 0.01 + Math.random() * 0.03,
+      vy: -0.04 - Math.random() * 0.04,
+      life: 0.7,
+      decay: 0.005,
+    });
+  }
+
+  // Update + draw smoke
+  for (let i = SMOKE_PARTICLES.length - 1; i >= 0; i--) {
+    const s = SMOKE_PARTICLES[i];
+    s.x += s.vx + Math.sin(T * 0.02 + s.y * 0.5) * 0.015;  // drift + waft
+    s.y += s.vy;
+    s.life -= s.decay;
+    if (s.life <= 0) { SMOKE_PARTICLES.splice(i, 1); continue; }
+    const v = s.life * 0.35;
+    const scx = Math.floor(s.x), scy = Math.floor(s.y);
+    if (v > dither(scx & 3, scy & 3) * 0.7) setCell(scx, scy, v);
+  }
+
+  // Roof railing hint
+  for (let rx = SMOKER_BLDG.x + 1; rx < SMOKER_BLDG.x + SMOKER_BLDG.w - 1; rx += 2) {
+    setCell(rx, roofY - 1, 0.12);
+  }
+}
+
+// ════════════════════════════════════════
+// HIGHWAY + CARS
+// ════════════════════════════════════════
+const CARS = [];
+function maybeSpawnCar() {
+  if (Math.random() < 0.03 && CARS.length < 18) {
+    const dir = Math.random() < 0.5 ? 1 : -1;
+    const near = dir < 0;                      // near lane goes left
+    CARS.push({
+      x: dir > 0 ? -10 : COLS + 10,
+      y: near ? LANE_2_Y : LANE_1_Y,
+      v: dir * (0.30 + Math.random() * 0.35),
+      near,                                     // near lane cars are bigger
+      kind: Math.random() < 0.18 ? 'truck' : 'car',
+    });
+  }
+}
+
+function drawRoad() {
+  // Asphalt deck — faint dithered texture so the road reads as a surface
+  for (let cy = ROAD_TOP; cy <= ROAD_BOTTOM; cy++) {
+    for (let cx = 0; cx < COLS; cx++) {
+      const base = 0.045 + 0.015 * Math.sin(cx * 0.7 + cy * 1.3);
+      if (base > dither(cx & 3, cy & 3)) setCell(cx, cy, base + 0.02);
+    }
+  }
+  // Guard rail — double line at top
+  for (let cx = 0; cx < COLS; cx++) {
+    setCell(cx, ROAD_TOP, 0.24);
+    if (0.10 > dither(cx & 3, (ROAD_TOP+1) & 3)) setCell(cx, ROAD_TOP + 1, 0.10);
+  }
+  // Bottom edge
+  for (let cx = 0; cx < COLS; cx++) {
+    if (0.14 > dither(cx & 3, ROAD_BOTTOM & 3)) setCell(cx, ROAD_BOTTOM, 0.14);
+  }
+  // Dashed center divider between the two lanes
+  const divY = Math.floor((LANE_1_Y + LANE_2_Y) / 2) + 1;
+  for (let cx = 0; cx < COLS; cx++) {
+    if ((cx + Math.floor(T * 0.04)) % 10 < 4) setCell(cx, divY, 0.26);
+  }
+  // Street lamps — taller poles, brighter heads, wider pools
+  for (let lx = 12; lx < COLS; lx += 36) {
+    for (let i = 1; i <= 5; i++) setCell(lx, ROAD_TOP - i, 0.16);
+    setCell(lx + 1, ROAD_TOP - 5, 0.95);  // lamp head
+    setCell(lx + 2, ROAD_TOP - 5, 0.40);
+    // light pool
+    for (let dx = -3; dx <= 5; dx++) {
+      const v = 0.12 * (1 - Math.abs(dx - 1) / 6);
+      if (v > 0 && v > dither((lx+dx) & 3, (ROAD_TOP+2) & 3)) setCell(lx + dx, ROAD_TOP + 2, v + 0.07);
+    }
+  }
+}
+
+function drawCars() {
+  maybeSpawnCar();
+  for (let i = CARS.length - 1; i >= 0; i--) {
+    const c = CARS[i];
+    c.x += c.v;
+    if (c.x < -14 || c.x > COLS + 14) { CARS.splice(i, 1); continue; }
+
+    const cx = Math.floor(c.x);
+    const y  = c.y;
+    const fwd = Math.sign(c.v);
+    // Sizes: near lane bigger
+    const bodyLen = c.kind === 'truck' ? (c.near ? 13 : 9) : (c.near ? 9 : 7);
+    const bodyV   = 0.30;
+    const cabinV  = 0.40;
+
+    // ── body — 2 rows tall ──
+    for (let b = 0; b < bodyLen; b++) {
+      setCell(cx + b, y, bodyV);
+      setCell(cx + b, y - 1, bodyV * 0.8);
+    }
+    // ── cabin row (top) — shorter, offset toward rear ──
+    const cabinLen = c.kind === 'truck' ? Math.floor(bodyLen * 0.8) : Math.floor(bodyLen * 0.5);
+    const cabinOff = c.kind === 'truck'
+      ? (fwd > 0 ? 0 : bodyLen - cabinLen)
+      : Math.floor((bodyLen - cabinLen) / 2) + (fwd > 0 ? -1 : 1);
+    for (let b = 0; b < cabinLen; b++) {
+      setCell(cx + cabinOff + b, y - 2, cabinV);
+    }
+    // ── lights ──
+    const headX = fwd > 0 ? cx + bodyLen - 1 : cx;
+    const tailX = fwd > 0 ? cx : cx + bodyLen - 1;
+    setCell(headX, y, 1.0);  setCell(headX, y - 1, 0.85);   // headlight
+    setCell(tailX, y, 0.50); setCell(tailX, y - 1, 0.40);    // taillight
+    // headlight beam — fades over 3 cells
+    for (let bm = 1; bm <= 3; bm++) {
+      const v = 0.30 * (1 - bm / 4);
+      const bx = headX + fwd * bm;
+      if (v > dither(bx & 3, y & 3)) setCell(bx, y, v);
+    }
+    // wheels — dark notches under body
+    setCell(cx + 1, y + 1, 0.10);
+    setCell(cx + bodyLen - 2, y + 1, 0.10);
+  }
+}
+
+// ════════════════════════════════════════
+// SKY ELEMENTS
+// ════════════════════════════════════════
+const STARS = Array.from({length: 800}, () => ({
+  cx: Math.floor(Math.random() * COLS),
+  cy: Math.floor(Math.random() * Math.floor(ROWS * 0.5)),
+  phase: Math.random() * Math.PI * 2,
+  speed: 0.006 + Math.random() * 0.03,
+  bright: 0.2 + Math.random() * 0.6,
+}));
+
+const MOON = { cx: Math.floor(COLS * 0.72), cy: Math.floor(ROWS * 0.14), r: Math.floor(ROWS * 0.05) };
+
+let plane = null;
+function drawPlane() {
+  if (!plane && Math.random() < 0.0012) {
+    const ltr = Math.random() < 0.5;
+    plane = {
+      cx: ltr ? -4 : COLS + 4,
+      cy: 5 + Math.floor(Math.random() * ROWS * 0.25),
+      v: (ltr ? 1 : -1) * (0.10 + Math.random() * 0.07),
+      blink: 0,
+    };
+  }
+  if (!plane) return;
+  plane.cx += plane.v;
+  plane.blink++;
+  if (plane.cx < -6 || plane.cx > COLS + 6) { plane = null; return; }
+  const pcx = Math.floor(plane.cx);
+  // body — always faintly visible
+  setCell(pcx, plane.cy, 0.30);
+  setCell(pcx - Math.sign(plane.v), plane.cy, 0.18);
+  // blinking strobe
+  if (plane.blink % 40 < 20) {
+    setCell(pcx + Math.sign(plane.v), plane.cy, 0.95);
+  }
+}
+
+function drawStars() {
+  STARS.forEach(s => {
+    s.phase += s.speed;
+    const raw = s.bright * (0.5 + 0.5 * Math.abs(Math.sin(s.phase)));
+    if (raw > dither(s.cx & 3, s.cy & 3)) setCell(s.cx, s.cy, raw * 0.85);
+  });
+}
+
+function drawMoonGlow() {
+  const { cx: mx, cy: my, r } = MOON;
+  const glowR = r * 5;
+  for (let dy = -glowR; dy <= glowR; dy += 1) {
+    for (let dx = -glowR; dx <= glowR; dx += 1) {
+      const d = Math.sqrt(dx*dx + dy*dy);
+      if (d <= r + 2 || d > glowR) continue;
+      const v = Math.exp(-(d - r) * 0.045) * 0.10;
+      if (v > dither((mx+dx) & 3, (my+dy) & 3)) setCell(mx+dx, my+dy, v);
+    }
+  }
+}
+
+function drawMoon() {
+  const { cx: mx, cy: my, r } = MOON;
+  for (let dy = -r-2; dy <= r+2; dy++) {
+    for (let dx = -r-2; dx <= r+2; dx++) {
+      const d = Math.sqrt(dx*dx + dy*dy);
+      if (d > r + 2) continue;
+      let bright;
+      if (d <= r) {
+        const cd = Math.sqrt((dx + r*0.42)**2 + dy*dy);
+        bright = cd < r * 0.95 ? 0.05 : 0.85;
+        bright *= 0.9 + 0.1 * Math.sin(dx * 1.7 + dy * 2.3);
+      } else {
+        bright = (1 - (d - r) / 2) * 0.18;
+      }
+      if (bright > dither((mx+dx) & 3, (my+dy) & 3)) setCell(mx+dx, my+dy, bright);
+    }
+  }
+}
+
+function drawGlow() {
+  const glowTop = Math.floor(ROWS * 0.42);
+  for (let cy = glowTop; cy < SKYLINE_BASE; cy++) {
+    const t = (cy - glowTop) / (SKYLINE_BASE - glowTop);
+    const glow = t * t * (0.15 + AUDIO_ENERGY * 0.05);
+    for (let cx = 0; cx < COLS; cx++) {
+      if (glow > dither(cx & 3, cy & 3)) setCell(cx, cy, glow * 0.9);
+    }
+  }
+}
+
+// ════════════════════════════════════════
+// BUILDINGS
+// ════════════════════════════════════════
+function drawBgBuildings() {
+  BG_BUILDINGS.forEach(b => {
+    const top = SKYLINE_BASE - b.h - Math.floor(ROWS * 0.04);
+    for (let cy = top; cy < SKYLINE_BASE; cy++) {
+      for (let cx = Math.max(0, b.x); cx < Math.min(COLS, b.x + b.w); cx++) {
+        // Faint haze facade — visible against black sky
+        const v = 0.055;
+        if (v > dither(cx & 3, cy & 3)) setCell(cx, cy, v + 0.02);
+        else setCell(cx, cy, 0.02);
+      }
+      // top edge
+    }
+    for (let cx = Math.max(0, b.x); cx < Math.min(COLS, b.x + b.w); cx++) {
+      if (0.09 > dither(cx & 3, top & 3)) setCell(cx, top, 0.09);
+    }
+  });
+}
+
+function drawFgBuildings() {
+  FG_BUILDINGS.forEach(b => {
+    const top = SKYLINE_BASE - b.h;
+
+    // ── FACADE — style-dependent ──
+    for (let cy = top; cy < SKYLINE_BASE; cy++) {
+      for (let cx = Math.max(0, b.x); cx < Math.min(COLS, b.x + b.w); cx++) {
+        const fx = (cx - b.x) / b.w;
+        const fy = (cy - top) / b.h;
+        const litSide = fx > 0.62 ? 1.30 : 0.55;
+        const vGrad = 1.0 - fy * 0.35;
+        let v = b.facade * litSide * vGrad;
+
+        if (b.arch === 0) {
+          // modern glass: strong mullion grid
+          if ((cy - top) % 5 === 4) v *= 0.30;
+          if ((cx - b.x) % 4 === 3) v *= 0.55;
+        } else if (b.arch === 1) {
+          // classic masonry: subtle texture, thicker floor bands
+          v *= 0.92 + 0.08 * Math.sin(cx * 2.3 + cy * 3.1);
+          if ((cy - top) % 6 === 5) v *= 0.5;
+        } else {
+          // setback: clean smooth faces, light banding
+          if ((cy - top) % 7 === 6) v *= 0.6;
+        }
+
+        if (v > dither(cx & 3, cy & 3)) setCell(cx, cy, v + 0.04);
+        else setCell(cx, cy, 0.035);
+      }
+    }
+
+    // ── SETBACK steps (arch 2): carve sky back in at the top corners ──
+    if (b.arch === 2) {
+      const s1 = Math.floor(b.h * 0.18);   // top step height
+      const s2 = Math.floor(b.h * 0.36);
+      const in1 = Math.floor(b.w * 0.18);
+      const in2 = Math.floor(b.w * 0.09);
+      for (let cy = top; cy < top + s1; cy++)
+        for (let cx = b.x; cx < b.x + b.w; cx++)
+          if (cx < b.x + in1 || cx >= b.x + b.w - in1) setCell(cx, cy, 0);
+      for (let cy = top + s1; cy < top + s2; cy++)
+        for (let cx = b.x; cx < b.x + b.w; cx++)
+          if (cx < b.x + in2 || cx >= b.x + b.w - in2) setCell(cx, cy, 0);
+      // step roof lines
+      for (let cx = b.x + in1; cx < b.x + b.w - in1; cx++) setCell(cx, top, 0.30);
+      for (let cx = b.x + in2; cx < b.x + in1; cx++) setCell(cx, top + s1, 0.26);
+      for (let cx = b.x + b.w - in1; cx < b.x + b.w - in2; cx++) setCell(cx, top + s1, 0.26);
+      for (let cx = b.x; cx < b.x + in2; cx++) setCell(cx, top + s2, 0.22);
+      for (let cx = b.x + b.w - in2; cx < b.x + b.w; cx++) setCell(cx, top + s2, 0.22);
+    } else {
+      // flat roof cap
+      for (let cx = Math.max(0, b.x); cx < Math.min(COLS, b.x + b.w); cx++)
+        setCell(cx, top, 0.30);
+    }
+
+    // ── CORNICE for classic buildings: double bright band at roofline ──
+    if (b.arch === 1) {
+      for (let cx = Math.max(0, b.x); cx < Math.min(COLS, b.x + b.w); cx++) {
+        setCell(cx, top + 1, 0.18);
+        if (0.12 > dither(cx & 3, (top+2) & 3)) setCell(cx, top + 2, 0.12);
+      }
+    }
+
+    // ── Edges ──
+    for (let cy = top; cy < SKYLINE_BASE; cy++) {
+      if (b.x >= 0 && 0.14 > dither(b.x & 3, cy & 3)) setCell(b.x, cy, 0.14);
+      const rx = b.x + b.w - 1;
+      if (rx < COLS && 0.26 > dither(rx & 3, cy & 3)) setCell(rx, cy, 0.26);
+    }
+
+    // ── LOBBY — lit entrance band at street level ──
+    const lobbyY = SKYLINE_BASE - 2;
+    const doorX = b.x + Math.floor(b.w / 2) - 1;
+    for (let cx = b.x + 2; cx < b.x + b.w - 2; cx++) {
+      if (0.10 > dither(cx & 3, lobbyY & 3)) setCell(cx, lobbyY, 0.14);
+    }
+    setCell(doorX, lobbyY, 0.55);
+    setCell(doorX + 1, lobbyY, 0.55);
+    setCell(doorX, lobbyY + 1, 0.40);
+    setCell(doorX + 1, lobbyY + 1, 0.40);
+
+    // ── ROOFTOP DETAILS ──
+    const roofY = (b.arch === 2) ? top : top;  // setbacks use top step
+    // Water tower (classic NYC): cylinder on legs + cone top
+    if (b.hasWaterTower) {
+      const wtx = b.x + Math.floor(b.w * 0.25);
+      const wty = top - 1;
+      // legs
+      setCell(wtx,     wty, 0.16); setCell(wtx + 4, wty, 0.16);
+      setCell(wtx,     wty - 1, 0.16); setCell(wtx + 4, wty - 1, 0.16);
+      // tank
+      for (let ty = wty - 4; ty <= wty - 2; ty++)
+        for (let tx = wtx; tx <= wtx + 4; tx++) {
+          const v = 0.20 + (tx - wtx === 3 ? 0.08 : 0); // lit side
+          if (v > dither(tx & 3, ty & 3)) setCell(tx, ty, v);
+        }
+      // cone roof
+      setCell(wtx + 1, wty - 5, 0.22); setCell(wtx + 2, wty - 5, 0.26); setCell(wtx + 3, wty - 5, 0.22);
+      setCell(wtx + 2, wty - 6, 0.30);
+    }
+    // HVAC boxes (modern): 1-2 grey blocks
+    if (b.hasHvac) {
+      const hx = b.x + Math.floor(b.w * 0.6);
+      for (let ty = top - 2; ty <= top - 1; ty++)
+        for (let tx = hx; tx <= hx + 3; tx++)
+          if (0.17 > dither(tx & 3, ty & 3)) setCell(tx, ty, 0.17);
+      const hx2 = b.x + Math.floor(b.w * 0.35);
+      setCell(hx2, top - 1, 0.15); setCell(hx2 + 1, top - 1, 0.15);
+    }
+    // Antenna + blinking beacon
+    if (b.hasAntenna) {
+      const ax = b.x + Math.floor(b.w * 0.7);
+      for (let i = 1; i <= 5; i++) setCell(ax, top - i, 0.18);
+      if (Math.sin(T * 0.02 + b.seed) > 0.75) setCell(ax, top - 6, 1.0);
+    }
+    // ── LANDMARK: tall spire + double beacon + crown lights ──
+    if (b.landmark) {
+      const sx = b.x + Math.floor(b.w / 2);
+      for (let i = 1; i <= 10; i++) setCell(sx, top - i, 0.24);
+      setCell(sx - 1, top - 4, 0.18); setCell(sx + 1, top - 4, 0.18);
+      // beacon alternates
+      const ph = Math.sin(T * 0.025);
+      if (ph > 0.5)  setCell(sx, top - 11, 1.0);
+      if (ph < -0.5) setCell(sx, top - 7, 0.8);
+      // crown: lit band near top
+      for (let cx = b.x + 2; cx < b.x + b.w - 2; cx++) {
+        if (0.30 > dither(cx & 3, (top + 2) & 3)) setCell(cx, top + 2, 0.34);
+      }
+    }
+    // ── BILLBOARD: flickering lit panel on the roof ──
+    if (b.hasBillboard) {
+      const bx = b.x + Math.floor(b.w * 0.15);
+      const bw2 = Math.floor(b.w * 0.7);
+      const by = top - 6;
+      // support posts
+      setCell(bx + 2, top - 1, 0.16); setCell(bx + bw2 - 2, top - 1, 0.16);
+      setCell(bx + 2, top - 2, 0.16); setCell(bx + bw2 - 2, top - 2, 0.16);
+      // panel: flickers between two patterns (like a changing ad)
+      const flick = (Math.floor(T * 0.006) % 2 === 0);
+      const glitch = Math.random() < 0.01;  // occasional flicker glitch
+      for (let ty = by; ty <= by + 3; ty++) {
+        for (let tx = bx; tx < bx + bw2; tx++) {
+          let v;
+          if (glitch) v = Math.random() * 0.5;
+          else if (flick) v = ((tx - bx) % 6 < 3) ? 0.75 : 0.22;   // pattern A: bars
+          else v = (((tx - bx) + (ty - by)) % 5 < 2) ? 0.70 : 0.20; // pattern B: diagonal
+          if (v > dither(tx & 3, ty & 3)) setCell(tx, ty, v);
+        }
+      }
+      // frame
+      for (let tx = bx; tx < bx + bw2; tx++) { setCell(tx, by - 1, 0.22); setCell(tx, by + 4, 0.22); }
+    }
+  });
+
+  // ── CONSTRUCTION CRANE — far right ──
+  (() => {
+    const c = CRANE;
+    // mast: dithered lattice column
+    for (let i = 0; i < c.h; i++) {
+      const cy = c.baseY - i;
+      setCell(c.x, cy, (i % 3 === 0) ? 0.22 : 0.14);
+      setCell(c.x + 1, cy, (i % 3 === 1) ? 0.22 : 0.10);
+    }
+    const topY = c.baseY - c.h;
+    // jib (long arm, left) with lattice hint
+    for (let j = 0; j < c.jib; j++) {
+      const v = (j % 4 < 2) ? 0.20 : 0.12;
+      setCell(c.x - j, topY, v);
+    }
+    // counter-jib (short arm, right)
+    for (let j = 0; j < c.counterJib; j++) setCell(c.x + 2 + j, topY, 0.18);
+    setCell(c.x + c.counterJib, topY + 1, 0.20); // counterweight
+    // tie cables
+    setCell(c.x - Math.floor(c.jib*0.5), topY - 1, 0.10);
+    setCell(c.x - Math.floor(c.jib*0.25), topY - 2, 0.10);
+    setCell(c.x, topY - 3, 0.14);
+    // hook + cable — slowly trolleys along the jib
+    const trolley = Math.floor((0.5 + 0.45 * Math.sin(T * 0.0035)) * (c.jib - 4)) + 2;
+    const hookDrop = 4 + Math.floor((0.5 + 0.5 * Math.sin(T * 0.0022 + 1)) * 6);
+    for (let d = 1; d <= hookDrop; d++) setCell(c.x - trolley, topY + d, 0.12);
+    setCell(c.x - trolley, topY + hookDrop + 1, 0.30);
+    // beacon on mast top
+    if (Math.sin(T * 0.03) > 0.7) setCell(c.x, topY - 4, 0.9);
+  })();
+}
+
+function drawWindows() {
+  WINDOWS.forEach(w => {
+    let lit = false;
+    if (w.mode === 1) lit = true;
+    else if (w.mode === 2) lit = Math.sin(T * w.speed * 6 + w.phase) > 0;
+    else if (w.mode === 3) {
+      if ((T + Math.floor(w.phase * 100)) % w.toggleAt === 0) w.on = !w.on;
+      lit = w.on;
+    }
+    if (!lit) return;
+    const wb = Math.min(1, w.bright + 0.25);   // brighter — pops against facade
+    setCell(w.cx, w.cy, wb);
+    setCell(w.cx + 1, w.cy, wb * 0.85);        // 2-wide windows
+  });
+}
+
+// ════════════════════════════════════════
+// MAIN LOOP
+// ════════════════════════════════════════
+function loop() {
+  px.fill(0); for (let i=3;i<px.length;i+=4) px[i]=255;
+
+  drawMoonGlow();
+  drawMoon();
+  drawPlane();
+  drawGlow();
+  drawBgBuildings();
+  drawFgBuildings();
+  drawWindows();
+  drawSmoker();
+  drawRoad();
+  drawCars();
+
+  ctx.putImageData(img, 0, 0);
+  T++;
+  requestAnimationFrame(loop);
+}
+loop();
+
+// ════════════════════════════════════════
+// MUSIC — unchanged from v1, will refine later
+// ════════════════════════════════════════
+let audioCtx = null, masterGain, analyser, analyserFreq;
+let musicOn = false;
+let audioNodes = [];
+
+function midiToFreq(m) { return 440 * Math.pow(2, (m - 69) / 12); }
+
+function makeReverb(ctx, secs, decay) {
+  const len = ctx.sampleRate * secs;
+  const buf = ctx.createBuffer(2, len, ctx.sampleRate);
+  for (let c = 0; c < 2; c++) {
+    const d = buf.getChannelData(c);
+    for (let i = 0; i < len; i++)
+      d[i] = (Math.random()*2-1) * Math.pow(1 - i/len, decay);
+  }
+  const conv = ctx.createConvolver();
+  conv.buffer = buf;
+  return conv;
+}
+
+function playNote(ctx, dest, freq, startT, dur, vol, type='sine') {
+  const o = ctx.createOscillator();
+  const g = ctx.createGain();
+  const f = ctx.createBiquadFilter();
+  o.type = type;
+  o.frequency.value = freq;
+  f.type = 'lowpass';
+  f.frequency.value = freq * 3.5;
+  g.gain.setValueAtTime(0, startT);
+  g.gain.linearRampToValueAtTime(vol, startT + Math.min(2, dur*0.22));
+  g.gain.setValueAtTime(vol, startT + dur - Math.min(2.5, dur*0.3));
+  g.gain.linearRampToValueAtTime(0, startT + dur);
+  o.connect(f); f.connect(g); g.connect(dest);
+  o.start(startT); o.stop(startT + dur + 0.1);
+  audioNodes.push(o, g);
+  if (audioNodes.length > 300) audioNodes.splice(0, 100);
+}
+
+function startHum(ctx, dest) {
+  const bufLen = ctx.sampleRate * 4;
+  const buf = ctx.createBuffer(1, bufLen, ctx.sampleRate);
+  const d = buf.getChannelData(0);
+  let last = 0;
+  for (let i = 0; i < bufLen; i++) {
+    const white = Math.random() * 2 - 1;
+    last = (last + 0.02 * white) / 1.02;
+    d[i] = last * 3.5;
+  }
+  const src = ctx.createBufferSource();
+  src.buffer = buf; src.loop = true;
+  const filt = ctx.createBiquadFilter();
+  filt.type = 'lowpass'; filt.frequency.value = 160; filt.Q.value = 0.5;
+  const g = ctx.createGain(); g.gain.value = 0.05;
+  src.connect(filt); filt.connect(g); g.connect(dest);
+  src.start();
+  audioNodes.push(src, g);
+  const lfo = ctx.createOscillator();
+  const lfoG = ctx.createGain();
+  lfo.frequency.value = 0.015;
+  lfoG.gain.value = 0.02;
+  lfo.connect(lfoG); lfoG.connect(g.gain);
+  lfo.start();
+  audioNodes.push(lfo);
+}
+
+function startDrone(ctx, dry, reverb) {
+  const root = 73.42;
+  function cycle(t) {
+    if (!musicOn) return;
+    const dur = 30;
+    playNote(ctx, dry,    root,       t, dur, 0.13, 'sine');
+    playNote(ctx, reverb, root,       t, dur, 0.05, 'sine');
+    playNote(ctx, reverb, root * 1.5, t, dur, 0.035, 'sine');
+    setTimeout(() => cycle(audioCtx.currentTime), (dur - 1.2) * 1000);
+  }
+  cycle(ctx.currentTime + 0.1);
+}
+
+function startPads(ctx, reverb) {
+  const CHORDS = [
+    [50, 57, 60, 65, 69],
+    [43, 55, 59, 62, 66],
+    [46, 58, 62, 65, 69],
+    [45, 57, 60, 64, 67],
+    [50, 57, 60, 65, 69],
+    [48, 55, 60, 64, 67],
+  ];
+  let ci = 0;
+  function cycle(t) {
+    if (!musicOn) return;
+    const dur = 13;
+    const chord = CHORDS[ci % CHORDS.length];
+    chord.forEach((midi, vi) => {
+      const freq = midiToFreq(midi);
+      const detune = 1 + (vi % 2 === 0 ? 0.0012 : -0.0012);
+      playNote(ctx, reverb, freq * detune, t + vi * 0.12, dur, 0.030, 'sine');
+      if (vi >= 2) playNote(ctx, reverb, freq * 2 * detune, t + vi * 0.15, dur, 0.008, 'triangle');
+    });
+    ci++;
+    setTimeout(() => cycle(audioCtx.currentTime), (dur - 1.5) * 1000);
+  }
+  setTimeout(() => cycle(audioCtx.currentTime), 3000);
+}
+
+function startMelody(ctx, reverb) {
+  const PENTA = [62, 65, 67, 69, 72, 74, 77, 79, 81];
+  function note() {
+    if (!musicOn) return;
+    const midi = PENTA[Math.floor(Math.random() * PENTA.length)];
+    const freq = midiToFreq(midi);
+    const now = audioCtx.currentTime;
+    const dur = 1.2 + Math.random() * 3.5;
+    const o = audioCtx.createOscillator();
+    const g = audioCtx.createGain();
+    const f = audioCtx.createBiquadFilter();
+    o.type = 'triangle';
+    o.frequency.value = freq;
+    f.type = 'bandpass'; f.frequency.value = freq; f.Q.value = 2.5;
+    g.gain.setValueAtTime(0, now);
+    g.gain.linearRampToValueAtTime(0.020, now + 0.05);
+    g.gain.exponentialRampToValueAtTime(0.0001, now + dur);
+    o.connect(f); f.connect(g); g.connect(reverb);
+    o.start(now); o.stop(now + dur + 0.1);
+    audioNodes.push(o, g, f);
+    setTimeout(note, 2500 + Math.random() * 8000);
+  }
+  setTimeout(note, 10000 + Math.random() * 6000);
+}
+
+function startBells(ctx, reverb) {
+  function bell() {
+    if (!musicOn) return;
+    const now = audioCtx.currentTime;
+    const freq = midiToFreq([62, 67, 69, 74][Math.floor(Math.random()*4)]);
+    const dur = 6 + Math.random() * 4;
+    [1, 2.76, 5.4].forEach((mult, i) => {
+      const o = audioCtx.createOscillator();
+      const g = audioCtx.createGain();
+      o.type = 'sine';
+      o.frequency.value = freq * mult;
+      const vol = [0.018, 0.006, 0.002][i];
+      g.gain.setValueAtTime(vol, now);
+      g.gain.exponentialRampToValueAtTime(0.0001, now + dur / (i+1));
+      o.connect(g); g.connect(reverb);
+      o.start(now); o.stop(now + dur + 0.1);
+      audioNodes.push(o, g);
+    });
+    setTimeout(bell, (40 + Math.random() * 80) * 1000);
+  }
+  setTimeout(bell, 30000 + Math.random() * 20000);
+}
+
+function updateEnergy() {
+  if (!analyser) return;
+  analyser.getByteFrequencyData(analyserFreq);
+  let sum = 0;
+  for (let i = 0; i < 32; i++) sum += analyserFreq[i];
+  AUDIO_ENERGY = Math.min(1, sum / (32 * 140));
+  requestAnimationFrame(updateEnergy);
+}
+
+function startMusic() {
+  if (musicOn) return;
+  audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+  masterGain = audioCtx.createGain();
+  masterGain.gain.value = 0;
+  analyser = audioCtx.createAnalyser();
+  analyser.fftSize = 256;
+  analyserFreq = new Uint8Array(analyser.frequencyBinCount);
+
+  const reverb = makeReverb(audioCtx, 7, 2.4);
+  const dry = audioCtx.createGain(); dry.gain.value = 0.5;
+  reverb.connect(masterGain);
+  dry.connect(masterGain);
+  masterGain.connect(analyser);
+  analyser.connect(audioCtx.destination);
+
+  musicOn = true;
+  startHum(audioCtx, masterGain);
+  startDrone(audioCtx, dry, reverb);
+  startPads(audioCtx, reverb);
+  startMelody(audioCtx, reverb);
+  startBells(audioCtx, reverb);
+  updateEnergy();
+
+  masterGain.gain.setValueAtTime(0, audioCtx.currentTime);
+  masterGain.gain.linearRampToValueAtTime(0.88, audioCtx.currentTime + 4);
+
+  document.getElementById('start-btn').style.opacity = '0';
+  setTimeout(() => document.getElementById('start-btn').style.display = 'none', 1200);
+}
+</script>
+</body>
+</html>

@@ -1,0 +1,872 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>pixel city close-up — while.clauding</title>
+<style>
+  * { margin:0; padding:0; box-sizing:border-box; }
+  html, body { width:100%; height:100%; overflow:hidden; background:#000; cursor:none;
+               display:flex; align-items:center; justify-content:center; }
+  canvas {
+    image-rendering:pixelated; image-rendering:crisp-edges;
+    width:100vw; height:56.25vw;
+    max-height:100vh; max-width:177.78vh;
+  }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<div id="start-btn" onclick="startMusic()" style="
+  position:fixed; inset:0; z-index:100;
+  display:flex; align-items:center; justify-content:center;
+  cursor:pointer; transition:opacity 1s ease;">
+  <div style="font-family:'Courier New',monospace;font-size:11px;letter-spacing:0.45em;
+    color:rgba(255,255,255,0.45);text-transform:uppercase;
+    border:1px solid rgba(255,255,255,0.15);padding:11px 28px;border-radius:30px;">
+    ▶ &nbsp; while ( clauding )</div>
+</div>
+<script>
+// ════════════════════════════════════════════════════════
+// PIXEL CITY CLOSE-UP v2 — rebuilt for clarity
+// Rule: details only at P=4 if they span ≥ 3×3 cells
+// Windows are big. Facades are bright. Silhouettes are clear.
+// ════════════════════════════════════════════════════════
+const W = 1920, H = 1080, P = 4;
+const COLS = W/P, ROWS = H/P;  // 480 × 270
+
+const canvas = document.getElementById('c');
+canvas.width = W; canvas.height = H;
+const ctx = canvas.getContext('2d');
+const img = ctx.createImageData(W, H);
+const px  = img.data;
+for (let i=3;i<px.length;i+=4) px[i]=255;
+
+let T = 0, AUDIO_ENERGY = 0;
+
+const BAYER = [0,8,2,10,12,4,14,6,3,11,1,9,15,7,13,5];
+const dt = (x,y) => BAYER[((y&3)<<2)|(x&3)]/16;
+
+// always draws; no dither
+function S(cx, cy, v) {
+  if (cx<0||cx>=COLS||cy<0||cy>=ROWS) return;
+  const b = Math.round(Math.max(0,Math.min(1,v))*255);
+  const gx=cx*P, gy=cy*P;
+  for (let dy=0;dy<P;dy++) { const row=(gy+dy)*W; for (let dx=0;dx<P;dx++) { const i=(row+gx+dx)*4; px[i]=px[i+1]=px[i+2]=b; } }
+}
+// dithered draw (for texture/gradients only)
+function D(cx, cy, v, floor=0) { if (v>dt(cx&3,cy&3)) S(cx,cy,v); else if(floor>0) S(cx,cy,floor); }
+
+// fill rect solid
+function FR(x,y,w,h,v) { for(let cy=y;cy<y+h;cy++) for(let cx=x;cx<x+w;cx++) S(cx,cy,v); }
+// fill rect dithered
+function DR(x,y,w,h,v,floor=0) { for(let cy=y;cy<y+h;cy++) for(let cx=x;cx<x+w;cx++) D(cx,cy,v,floor); }
+
+function makeRng(s){ let x=s; return ()=>{ x=(x*1664525+1013904223)>>>0; return x/4294967296; }; }
+
+// ── LAYOUT ──
+// Two buildings. Big gap in middle showing distant city + moon.
+// Left = brick apartment (classic). Right = glass office tower.
+// Street at bottom.
+
+const LB = { x:4,   w:192, top:18 };   // left brick, 192 cells wide = 768px
+const RB = { x:280, w:196, top:28 };   // right glass
+const STREET_Y = 240;                   // sidewalk top
+const ROAD_Y   = 250;                   // asphalt top
+
+// ── 3×5 pixel font ──
+const GLYPHS = {
+  'A':[0b111,0b101,0b111,0b101,0b101],'B':[0b110,0b101,0b110,0b101,0b110],
+  'C':[0b111,0b100,0b100,0b100,0b111],'D':[0b110,0b101,0b101,0b101,0b110],
+  'E':[0b111,0b100,0b110,0b100,0b111],'F':[0b111,0b100,0b110,0b100,0b100],
+  'G':[0b111,0b100,0b101,0b101,0b111],'H':[0b101,0b101,0b111,0b101,0b101],
+  'I':[0b111,0b010,0b010,0b010,0b111],'L':[0b100,0b100,0b100,0b100,0b111],
+  'N':[0b101,0b111,0b111,0b101,0b101],'O':[0b111,0b101,0b101,0b101,0b111],
+  'P':[0b110,0b101,0b110,0b100,0b100],'R':[0b110,0b101,0b110,0b101,0b101],
+  'S':[0b111,0b100,0b111,0b001,0b111],'T':[0b111,0b010,0b010,0b010,0b010],
+  'U':[0b101,0b101,0b101,0b101,0b111],'X':[0b101,0b101,0b010,0b101,0b101],
+  '2':[0b111,0b001,0b111,0b100,0b111],'4':[0b101,0b101,0b111,0b001,0b001],
+  '8':[0b111,0b101,0b111,0b101,0b111],
+  ' ':[0,0,0,0,0], '.':[0,0,0,0,0b010],
+};
+function drawText(str, x, y, v, scale=1) {
+  let cx = x;
+  for (const ch of str.toUpperCase()) {
+    const g = GLYPHS[ch] || GLYPHS[' '];
+    for (let r=0;r<5;r++) for (let c=0;c<3;c++)
+      if (g[r]&(1<<(2-c))) FR(cx+c*scale, y+r*scale, scale, scale, v);
+    cx += (3+1)*scale;
+  }
+}
+
+// ════════════════════════════════════════
+// SKY + MOON
+// ════════════════════════════════════════
+const MOON = { cx:190, cy:44, r:16 };
+let plane = null;
+
+function drawSky() {
+  // subtle sky gradient — very faint near horizon
+  for (let cy=0; cy<STREET_Y; cy++) {
+    const t = cy/STREET_Y;
+    const v = t*t*0.04;
+    if (v>0.02) DR(0, cy, COLS, 1, v);
+  }
+
+  // moon halo
+  const {cx:mx,cy:my,r} = MOON;
+  for (let dy=-r*3;dy<=r*3;dy++) for (let dx=-r*3;dx<=r*3;dx++) {
+    const d=Math.sqrt(dx*dx+dy*dy);
+    if (d<=r||d>r*3) continue;
+    D(mx+dx, my+dy, Math.exp(-(d-r)*0.11)*0.12, 0);
+  }
+  // moon disc
+  for (let dy=-r;dy<=r;dy++) for (let dx=-r;dx<=r;dx++) {
+    if (dx*dx+dy*dy>r*r) continue;
+    const cd = Math.sqrt((dx+r*0.4)**2+dy*dy);
+    const v = cd<r*0.9 ? 0.04 : 0.88;
+    S(mx+dx, my+dy, v * (0.93+0.07*Math.sin(dx*2+dy*3)));
+  }
+
+  // plane
+  if (!plane && Math.random()<0.0015) {
+    const ltr=Math.random()<0.5;
+    plane={x:ltr?-5:COLS+5, y:8+Math.random()*28, v:(ltr?1:-1)*(0.10+Math.random()*0.06), blink:0};
+  }
+  if (plane) {
+    plane.x+=plane.v; plane.blink++;
+    if (plane.x<-8||plane.x>COLS+8){plane=null;} else {
+      const px2=Math.floor(plane.x);
+      S(px2, plane.y, 0.28); S(px2-Math.sign(plane.v), plane.y, 0.16);
+      if (plane.blink%44<22) S(px2+Math.sign(plane.v), plane.y, 0.95);
+    }
+  }
+}
+
+// ════════════════════════════════════════
+// DISTANT CITY (gap between buildings)
+// ════════════════════════════════════════
+const GAP_X0 = LB.x + LB.w;   // 196
+const GAP_X1 = RB.x;           // 280
+// hand-place a few distant towers
+const DIST_TOWERS = [
+  {x:198, w:14, h:80}, {x:214, w:10, h:55}, {x:226, w:18, h:95},
+  {x:246, w:12, h:70}, {x:260, w:16, h:60},
+];
+const DIST_WINS = (() => {
+  const rng=makeRng(55), out=[];
+  DIST_TOWERS.forEach(t=>{
+    for(let wy=STREET_Y-t.h+4;wy<STREET_Y-3;wy+=6)
+      for(let wx=t.x+2;wx<t.x+t.w-2;wx+=5)
+        if(rng()>0.45) out.push({cx:wx,cy:wy,on:true});
+  });
+  return out;
+})();
+
+function drawDistant() {
+  DIST_TOWERS.forEach(t=>{
+    const top=STREET_Y-t.h;
+    DR(t.x, top, t.w, t.h, 0.09, 0.03);
+    S(t.x, top, 0.14); // roof edge — solid
+    for(let cx=t.x;cx<t.x+t.w;cx++) S(cx,top,0.14);
+  });
+  DIST_WINS.forEach(w=>{
+    if(w.on) S(w.cx, w.cy, 0.38);
+  });
+}
+
+// ════════════════════════════════════════
+// LEFT BUILDING — brick apartment
+// ════════════════════════════════════════
+// Big clear windows: 10 wide × 12 tall, 4-cell margins, 14-cell floor pitch
+const LW = 10, LH = 12;           // window size in cells
+const L_COL_PITCH = 18;           // horizontal repeat
+const L_ROW_PITCH = 17;           // vertical floor height
+const L_COL_MARGIN = 12;
+const L_ROW_START  = LB.top + 14;
+
+// generate window list with scenes
+const LB_WINS = (() => {
+  const rng=makeRng(7), scenes=[];
+  const SCENE_LIST=['lit','lit','lit','dark','dark','curtain','worker','tv','cat','reader','plant','lit'];
+  let si=0;
+  for(let fy=L_ROW_START; fy<STREET_Y-20; fy+=L_ROW_PITCH) {
+    for(let fx=LB.x+L_COL_MARGIN; fx+LW<LB.x+LB.w-8; fx+=L_COL_PITCH) {
+      const sc = SCENE_LIST[si%SCENE_LIST.length]; si++;
+      scenes.push({fx, fy, sc, bright:0.68+rng()*0.22, phase:rng()*Math.PI*2, tvV:0.35, on:rng()>0.35});
+    }
+  }
+  return scenes;
+})();
+
+// pre-pick fire escape floor positions
+const FE_X = LB.x + LB.w - 30;
+const FE_FLOORS = LB_WINS.filter((_,i)=>i%8<4).map(w=>w.fy+LH);
+
+const SMOKE=[], STEAM=[];
+const SMOKER={phase:0};
+
+function drawLeftBuilding() {
+  const {x,w,top}=LB;
+  // ── FACADE ──
+  for(let cy=top;cy<STREET_Y;cy++) {
+    for(let cx=x;cx<x+w;cx++) {
+      const fx=(cx-x)/w;
+      // brick texture: courses + mortar
+      let v = 0.20 * (fx>0.7?1.30:0.72);
+      const row=cy%4, shift=(Math.floor(cy/4)%2)*2;
+      if(row===3) v*=0.48;                          // mortar
+      else if(((cx+shift)%8)===7) v*=0.62;          // vertical joint
+      v *= 1-(cy-top)/(STREET_Y-top)*0.22;          // darkens toward street
+      D(cx,cy,v,0.03);
+    }
+  }
+  // parapet + cornice
+  for(let cx=x;cx<x+w;cx++){ S(cx,top,0.38); S(cx,top+1,0.20); S(cx,top+2,0.12); }
+  // left & right edges solid
+  for(let cy=top;cy<STREET_Y;cy++){ S(x,cy,0.30); S(x+w-1,cy,0.35); }
+
+  // ── WINDOWS — large, clear interior scenes ──
+  LB_WINS.forEach(win=>{
+    const {fx,fy,sc,bright,phase,on}=win;
+    // window surround (dark recess frame)
+    FR(fx-1,fy-1,LW+2,LH+2,0.08);
+    // sill
+    FR(fx-1,fy+LH+1,LW+2,2,0.28);
+
+    // AC unit — 3 cells wide, sticks out from sill
+    if((fx+fy)%3===0){ FR(fx+1,fy+LH+2,6,2,0.18); S(fx+2,fy+LH+2,0.10); S(fx+3,fy+LH+2,0.10); }
+
+    const fill=(v)=>FR(fx,fy,LW,LH,v);
+
+    if(sc==='dark')    { fill(0.04); }
+    else if(sc==='lit') {
+      fill(bright);
+      // lamp in corner: shade triangle
+      S(fx+LW-2,fy+LH-3,0.22); S(fx+LW-2,fy+LH-2,0.28); S(fx+LW-3,fy+LH-2,0.20);
+    }
+    else if(sc==='curtain') {
+      // bright centre, dark pulled curtain sides
+      for(let cy=fy;cy<fy+LH;cy++) for(let cx=fx;cx<fx+LW;cx++) {
+        const inC=(cx-fx<2)||(cx-fx>=LW-2);
+        S(cx,cy,inC?bright*0.22:bright*0.85);
+      }
+    }
+    else if(sc==='worker') {
+      fill(bright*0.88);
+      // desk: horizontal bar 2 rows from bottom
+      FR(fx+1,fy+LH-3,LW-2,1,0.18);
+      // monitor: 3×2 bright rectangle on desk
+      FR(fx+2,fy+LH-5,3,2,0.95);
+      // person: head 1×1, body 1×2, typing arm
+      S(fx+6,fy+LH-5,0.09);  // head
+      S(fx+6,fy+LH-4,0.09);  // torso
+      S(fx+6,fy+LH-3,0.09);  // torso
+      const typ=Math.sin(T*0.12+phase)>0;
+      S(fx+5+(typ?-1:0),fy+LH-3,0.09); // arm
+    }
+    else if(sc==='tv') {
+      if(Math.random()<0.07) win.tvV=0.15+Math.random()*0.45;
+      fill(win.tvV*0.45);
+      // TV: 4×3 bright box in corner
+      FR(fx+1,fy+LH-5,4,3,win.tvV+0.28);
+      // viewer head+body (silhouette, dark against tv glow)
+      S(fx+7,fy+LH-4,0.06); S(fx+7,fy+LH-3,0.06); S(fx+7,fy+LH-2,0.06);
+    }
+    else if(sc==='cat') {
+      fill(bright*0.55);
+      // cat on the inner sill bottom: body 3, head, swaying tail
+      FR(fx+2,fy+LH-2,3,1,0.08); // body
+      S(fx+5,fy+LH-3,0.08);       // head up
+      const tail=Math.sin(T*0.035+phase)>0?0:1;
+      S(fx+1,fy+LH-3+tail,0.08); // tail
+    }
+    else if(sc==='reader') {
+      fill(bright*0.5);
+      // reading lamp: 1 bright cell top-right, warm pool on floor
+      S(fx+LW-2,fy+1,0.95); S(fx+LW-2,fy+2,0.50); // lamp
+      FR(fx+LW-4,fy+2,3,1,0.30); // pool
+      // person in armchair: head, back, legs
+      S(fx+LW-3,fy+LH-5,0.08); // head
+      FR(fx+LW-3,fy+LH-4,2,3,0.08); // body+chair
+    }
+    else if(sc==='plant') {
+      fill(bright*0.85);
+      // pot 2×2, leaves spray upward
+      FR(fx+1,fy+LH-2,3,2,0.14);
+      S(fx,fy+LH-4,0.08); S(fx+1,fy+LH-4,0.08); S(fx+2,fy+LH-5,0.08);
+      S(fx+3,fy+LH-4,0.08); S(fx+4,fy+LH-5,0.08);
+    }
+  });
+
+  // ── FIRE ESCAPE — solid, no dithering ──
+  FE_FLOORS.forEach((platY,i)=>{
+    if(platY>=STREET_Y) return;
+    // platform: 2 rows solid
+    FR(FE_X, platY, 22, 1, 0.32);
+    FR(FE_X, platY-1, 22, 1, 0.18); // railing top
+    // railing posts every 4
+    for(let cx=FE_X;cx<FE_X+22;cx+=4) S(cx,platY-2,0.22);
+    // stair diagonal to next
+    if(i<FE_FLOORS.length-1){
+      const nextY=FE_FLOORS[i+1];
+      if(nextY>=STREET_Y) return;
+      const dir=i%2===0;
+      const steps=nextY-platY;
+      for(let s=0;s<=steps;s++){
+        const sx=dir?FE_X+Math.round(s*22/steps):FE_X+22-Math.round(s*22/steps);
+        S(sx,platY+s,0.26); S(sx,platY+s+1,0.16);
+      }
+    }
+  });
+
+  // ── ROOF DETAILS ──
+  // water tower
+  const WT={x:x+20, y:top-1};
+  FR(WT.x,WT.y,1,2,0.20); FR(WT.x+8,WT.y,1,2,0.20); // legs
+  FR(WT.x,WT.y-6,9,4,0.24); // tank
+  for(let cx=WT.x;cx<WT.x+9;cx++) S(cx,WT.y-6,0.32); // bright top
+  FR(WT.x+1,WT.y-8,7,2,0.20); // cone
+  S(WT.x+4,WT.y-9,0.30);
+  // chimney vent
+  FR(x+55,top-4,4,4,0.20); S(x+55,top-4,0.30);
+  if(Math.random()<0.12) STEAM.push({x:x+56.5,y:top-5,vx:0.01+Math.random()*0.03,vy:-0.07-Math.random()*0.05,life:0.9,decay:0.0035});
+  // smoker: right side of roof
+  drawSmoker(x+w-12, top);
+
+  // ── STREET LEVEL: lobby + shop sign ──
+  // lobby door + surround
+  FR(x+4,STREET_Y-14,18,13,0.06); // lobby dark recess
+  FR(x+7,STREET_Y-12,12,11,0.55); // interior light
+  FR(x+9,STREET_Y-10,4,9,0.72);  // door bright centre
+  S(x+14,STREET_Y-7,0.14);        // door knob
+  FR(x+4,STREET_Y-14,18,1,0.26); // lintel
+
+  // shop name
+  drawText('CAFE 24H', x+28, STREET_Y-22, 0.95, 1);
+  // awning
+  for(let cx=x+22;cx<x+82;cx++) {
+    const stripe=((cx-x-22)%8<4)?0.55:0.25;
+    S(cx,STREET_Y-16,stripe); S(cx,STREET_Y-15,stripe*0.8);
+  }
+  // shop window
+  FR(x+22,STREET_Y-14,36,12,0.55);
+  // shelf items
+  for(let cx=x+26;cx<x+56;cx+=7){ S(cx,STREET_Y-7,0.15); S(cx+1,STREET_Y-7,0.20); S(cx+2,STREET_Y-7,0.18); }
+  FR(x+22,STREET_Y-9,36,1,0.35); // shelf line
+  // warm light spill on sidewalk
+  for(let cx=x+22;cx<x+44;cx++) if(0.20>dt(cx&3,(STREET_Y+1)&3)) S(cx,STREET_Y+1,0.20);
+}
+
+// ── SMOKER ──
+function drawSmoker(cx,roofY) {
+  SMOKER.phase+=0.004;
+  const drag=Math.sin(SMOKER.phase)>0.80;
+  // body: clear 2-wide silhouette
+  FR(cx,roofY-6,2,1,0.62); // head
+  FR(cx,roofY-5,2,3,0.52); // torso
+  FR(cx,roofY-2,2,2,0.46); // legs
+  // arm + ember
+  let ex,ey;
+  if(drag){ S(cx+2,roofY-6,0.48); ex=cx+3; ey=roofY-6; }
+  else    { S(cx+2,roofY-5,0.48); ex=cx+3; ey=roofY-5; }
+  S(ex,ey,drag?1.0:0.50+0.12*Math.sin(T*0.1));
+  if(drag&&Math.random()<0.25) SMOKE.push({x:ex+0.5,y:ey-0.5,vx:0.02+Math.random()*0.04,vy:-0.06-Math.random()*0.04,life:1,decay:0.0045});
+  if(!drag&&Math.random()<0.06) SMOKE.push({x:ex,y:ey-0.5,vx:0.01+Math.random()*0.03,vy:-0.04,life:0.7,decay:0.005});
+  for(let i=SMOKE.length-1;i>=0;i--){
+    const s=SMOKE[i];
+    s.x+=s.vx+Math.sin(T*0.02+s.y*0.5)*0.015; s.y+=s.vy; s.life-=s.decay;
+    if(s.life<=0){SMOKE.splice(i,1);continue;}
+    const v=s.life*0.30;
+    if(v>dt(Math.floor(s.x)&3,Math.floor(s.y)&3)*0.7) S(Math.floor(s.x),Math.floor(s.y),v);
+  }
+}
+
+// ════════════════════════════════════════
+// RIGHT BUILDING — glass office tower
+// ════════════════════════════════════════
+const RW=14, RH=11;   // window size (big!)
+const R_COL_PITCH=22;
+const R_ROW_PITCH=15;
+const R_ROW_START=RB.top+12;
+
+const RB_WINS=[];
+const FLOOR_MODES=['officeFull','officeLate','dark','officeLate','officeFull','dark','officeLate','partial','officeFull','officeLate','dark','officeLate','partial'];
+let fmi=0;
+for(let fy=R_ROW_START;fy<STREET_Y-14;fy+=R_ROW_PITCH){
+  const mode=FLOOR_MODES[fmi%FLOOR_MODES.length]; fmi++;
+  for(let fx=RB.x+8;fx+RW<RB.x+RB.w-10;fx+=R_COL_PITCH) {
+    RB_WINS.push({fx,fy,mode,phase:Math.random()*Math.PI*2});
+  }
+}
+
+// Elevator
+const ELEV={y:STREET_Y-8,dir:-1,pauseT:0};
+const SHAFT_X=RB.x+RB.w-18;
+
+function drawRightBuilding(){
+  const {x,w,top}=RB;
+  // ── GLASS FACADE ──
+  for(let cy=top;cy<STREET_Y;cy++){
+    for(let cx=x;cx<x+w;cx++){
+      const fx=(cx-x)/w;
+      let v=0.22*(fx<0.28?1.35:0.80); // moonlit left face
+      if((cy-top)%R_ROW_PITCH===R_ROW_PITCH-1) v*=0.28; // floor slab
+      if((cx-x)%5===4) v*=0.50; // mullions
+      D(cx,cy,v,0.04);
+    }
+  }
+  // roof + antenna
+  for(let cx=x;cx<x+w;cx++) S(cx,top,0.38);
+  const ax=x+Math.floor(w*0.5);
+  for(let i=1;i<=8;i++) S(ax,top-i,0.24);
+  if(Math.sin(T*0.022)>0.72) S(ax,top-9,1.0);
+  // solid edges
+  for(let cy=top;cy<STREET_Y;cy++){ S(x,cy,0.30); S(x+w-1,cy,0.14); }
+
+  // ── OFFICE FLOORS — clear large windows ──
+  const floorsSeen=new Set();
+  RB_WINS.forEach(win=>{
+    const {fx,fy,mode,phase}=win;
+    // window frame
+    FR(fx-1,fy-1,RW+2,RH+2,0.08);
+    // floor slab visible as dark band above
+    if(!floorsSeen.has(fy)){
+      floorsSeen.add(fy);
+      for(let cx=x+2;cx<x+w-2;cx++) S(cx,fy-3,0.06); // faint slab line
+    }
+
+    if(mode==='dark'){ FR(fx,fy,RW,RH,0.04); return; }
+
+    if(mode==='officeFull'){
+      FR(fx,fy,RW,RH,0.42);
+      // ceiling lights: 3 bright dots along top
+      for(let c=1;c<RW-1;c+=4) FR(fx+c,fy,2,1,0.90);
+      // desk line: dark row near bottom
+      FR(fx,fy+RH-3,RW,1,0.18);
+      // monitor: 3×2 bright on desk
+      FR(fx+2,fy+RH-5,3,2,0.92);
+      // person at desk
+      S(fx+6,fy+RH-5,0.08); S(fx+6,fy+RH-4,0.08);
+    }
+    else if(mode==='officeLate'){
+      FR(fx,fy,RW,RH,0.05); // dark room
+      // one desk lamp: just one corner lit
+      FR(fx+1,fy+RH-5,6,4,0.50);
+      FR(fx+2,fy+RH-7,3,2,0.92); // monitor
+      S(fx+7,fy+RH-5,0.08); S(fx+7,fy+RH-4,0.08); S(fx+7,fy+RH-3,0.08); // person
+      const typ=Math.sin(T*0.11+phase)>0;
+      S(fx+6+(typ?-1:0),fy+RH-3,0.08);
+    }
+    else if(mode==='partial'){
+      FR(fx,fy,RW,RH,0.06);
+      // scattered lit squares — people packing up
+      for(let c=0;c<3;c++){
+        const lx=fx+2+c*4, ly=fy+3+c*2;
+        FR(lx,ly,3,2,0.45+(c%2)*0.15);
+      }
+    }
+  });
+
+  // ── ELEVATOR SHAFT — clear ──
+  // shaft walls solid
+  for(let cy=top+4;cy<STREET_Y-2;cy++){ S(SHAFT_X-1,cy,0.18); S(SHAFT_X+3,cy,0.18); }
+  // car movement
+  if(ELEV.pauseT>0) ELEV.pauseT--;
+  else {
+    ELEV.y+=ELEV.dir*0.14;
+    if(ELEV.y<=top+10){ ELEV.dir=1; ELEV.pauseT=200; }
+    if(ELEV.y>=STREET_Y-8){ ELEV.dir=-1; ELEV.pauseT=280; }
+    if(Math.random()<0.003) ELEV.pauseT=140;
+  }
+  const ey=Math.floor(ELEV.y);
+  FR(SHAFT_X,ey,3,1,0.95); // car top
+  FR(SHAFT_X,ey+1,3,2,0.55); // car body (can see person)
+  S(SHAFT_X+1,ey+1,0.10); // person silhouette
+
+  // ── WINDOW WASHER RIG ──
+  const rigX=x+28;
+  const rigCycle=(T*0.016)%260;
+  const rigY=top+10+Math.min(rigCycle,260-rigCycle)*1.1;
+  if(rigY<STREET_Y-18){
+    const ry=Math.floor(rigY);
+    // cables: solid single pixel
+    for(let cy=top+2;cy<ry;cy++){ S(rigX,cy,0.16); S(rigX+10,cy,0.16); }
+    // platform solid 2-row
+    FR(rigX-1,ry,13,1,0.36);
+    FR(rigX-1,ry+1,13,1,0.20);
+    // railing
+    for(let cx=rigX-1;cx<=rigX+11;cx+=3) S(cx,ry-1,0.24);
+    // 2 workers — big enough to read
+    FR(rigX+1,ry-3,2,2,0.55); // worker 1
+    FR(rigX+7,ry-3,2,2,0.55); // worker 2
+    const wipe=Math.sin(T*0.07)>0;
+    S(rigX+3,ry-2+(wipe?-1:0),0.42); // squeegee arm
+  }
+
+  // ── NEON HOTEL SIGN — vertical, left side ──
+  const nx=x-8, ny0=top+22;
+  S(x-1,ny0-2,0.22); // mount
+  for(let i=0;i<'HOTEL'.length;i++){
+    let v=0.90;
+    if('HOTEL'[i]==='O'&&Math.sin(T*0.013)>0.6) v=0.14; // O flickers out
+    if(Math.random()<0.003) v*=0.3; // global glitch
+    drawText('HOTEL'[i], nx, ny0+i*8, v, 2); // scale=2 → bigger letters
+  }
+
+  // ── LOBBY: ground floor full width ──
+  FR(x+2,STREET_Y-16,w-4,15,0.06); // dark lobby
+  FR(x+4,STREET_Y-14,w-8,12,0.50); // interior lit
+  // revolving door: 6 wide
+  const rdx=x+Math.floor((w-8)/2);
+  FR(rdx,STREET_Y-12,8,11,0.68);
+  S(rdx+4,STREET_Y-8,0.10); // handle
+  FR(x+2,STREET_Y-16,w-4,1,0.28); // lintel
+  drawText('HOTEL',x+22,STREET_Y-24,0.80,1);
+}
+
+// ════════════════════════════════════════
+// STREET
+// ════════════════════════════════════════
+const WALKERS=[], TRAFFIC=[];
+
+function drawStreet(){
+  // sidewalk: faint dither texture
+  for(let cy=STREET_Y;cy<ROAD_Y;cy++)
+    for(let cx=0;cx<COLS;cx++){
+      let v=0.12; if((cx%14)===0) v=0.18;
+      D(cx,cy,v,0.04);
+    }
+  // kerb
+  for(let cx=0;cx<COLS;cx++) S(cx,ROAD_Y,0.24);
+  // asphalt
+  for(let cy=ROAD_Y+1;cy<ROWS;cy++)
+    for(let cx=0;cx<COLS;cx++) D(cx,cy,0.06,0.02);
+  // lane lines
+  for(let cx=0;cx<COLS;cx++) if((cx+Math.floor(T*0.03))%14<5) S(cx,ROWS-8,0.26);
+
+  // ── lamp post in gap — tall, clear ──
+  const lx=230;
+  for(let i=1;i<=28;i++) S(lx,STREET_Y-i,0.28);
+  S(lx+1,STREET_Y-28,0.28); S(lx+2,STREET_Y-28,0.28);
+  S(lx+3,STREET_Y-27,1.0); S(lx+4,STREET_Y-27,0.60); // lamp head
+  // cone
+  for(let d=1;d<=24;d++){
+    const half=Math.floor(d*0.55), v=0.20*(1-d/26);
+    for(let cx=lx+3-half;cx<=lx+4+half;cx++) if(v>dt(cx&3,(STREET_Y-27+d)&3)) S(cx,STREET_Y-27+d,v);
+  }
+  for(let cx=lx-5;cx<=lx+10;cx++) if(0.22>dt(cx&3,(STREET_Y+2)&3)) S(cx,STREET_Y+2,0.22);
+
+  // ── manhole cover + steam ──
+  const mx=275, my=ROAD_Y+5;
+  FR(mx,my,5,2,0.16); FR(mx+1,my,3,2,0.10); // cover
+  if(Math.random()<0.18) STEAM.push({x:mx+2,y:my-1,vx:(Math.random()-0.3)*0.03,vy:-0.09-Math.random()*0.05,life:0.9,decay:0.0035});
+  for(let i=STEAM.length-1;i>=0;i--){
+    const s=STEAM[i];
+    s.x+=s.vx+Math.sin(T*0.015+s.y*0.3)*0.02; s.y+=s.vy; s.life-=s.decay;
+    if(s.life<=0){STEAM.splice(i,1);continue;}
+    const v=s.life*0.28; if(v>dt(Math.floor(s.x)&3,Math.floor(s.y)&3)*0.6) S(Math.floor(s.x),Math.floor(s.y),v);
+  }
+
+  // ── parked car ──
+  const pcx=368, pcy=ROAD_Y+7;
+  FR(pcx,pcy,14,2,0.36); FR(pcx,pcy-1,14,1,0.30); FR(pcx+3,pcy-2,8,1,0.42); // body+cabin
+  S(pcx+1,pcy+2,0.12); S(pcx+11,pcy+2,0.12); // wheels
+  S(pcx,pcy,0.55); S(pcx+13,pcy,0.45); // reflectors
+
+  // ── fire hydrant ──
+  const hx=310;
+  FR(hx,STREET_Y-1,3,1,0.36); FR(hx,STREET_Y-2,3,2,0.40);
+  S(hx-1,STREET_Y-2,0.28); S(hx+3,STREET_Y-2,0.28); // wing bolts
+
+  // ── walkers ──
+  if(Math.random()<0.002&&WALKERS.length<3){
+    const ltr=Math.random()<0.5;
+    WALKERS.push({x:ltr?-4:COLS+4, v:(ltr?1:-1)*(0.06+Math.random()*0.04)});
+  }
+  for(let i=WALKERS.length-1;i>=0;i--){
+    const wk=WALKERS[i]; wk.x+=wk.v;
+    if(wk.x<-6||wk.x>COLS+6){WALKERS.splice(i,1);continue;}
+    const wx=Math.floor(wk.x),wy=STREET_Y-1;
+    FR(wx,wy-5,2,1,0.50); FR(wx,wy-4,2,3,0.44); // head+torso
+    const step=Math.floor(T*0.12)%2;
+    S(wx+(step?-1:0),wy-1,0.38); S(wx+(step?1:0),wy,0.38); // legs
+  }
+
+  // ── moving traffic ──
+  if(Math.random()<0.010&&TRAFFIC.length<4){
+    const dir=Math.random()<0.5?1:-1;
+    TRAFFIC.push({x:dir>0?-14:COLS+14, y:dir>0?ROWS-14:ROWS-6, v:dir*(0.25+Math.random()*0.25), len:Math.random()<0.2?13:10});
+  }
+  for(let i=TRAFFIC.length-1;i>=0;i--){
+    const c=TRAFFIC[i]; c.x+=c.v;
+    if(c.x<-18||c.x>COLS+18){TRAFFIC.splice(i,1);continue;}
+    const cx2=Math.floor(c.x),y=c.y,fwd=Math.sign(c.v);
+    FR(cx2,y,c.len,2,0.34); FR(cx2,y-1,c.len,1,0.28); // body
+    const cabL=Math.floor(c.len*0.5),cabO=Math.floor((c.len-cabL)/2)+(fwd>0?-1:1);
+    FR(cx2+cabO,y-2,cabL,1,0.40); // cabin
+    const hx2=fwd>0?cx2+c.len-1:cx2, tx=fwd>0?cx2:cx2+c.len-1;
+    S(hx2,y,1.0); S(hx2,y-1,0.85); // headlight
+    S(tx,y,0.50); // taillight
+    for(let bm=1;bm<=4;bm++) if(0.30*(1-bm/5)>dt((hx2+fwd*bm)&3,y&3)) S(hx2+fwd*bm,y,0.30*(1-bm/5));
+    S(cx2+1,y+2,0.12); S(cx2+c.len-2,y+2,0.12); // wheels
+  }
+}
+
+// ════════════════════════════════════════
+// PIGEON WIRE
+// ════════════════════════════════════════
+const PIGEON_WIRE_Y0=112, PIGEON_WIRE_SAG=12;
+const PIGS=[
+  {t:0.22,away:false,timer:700+Math.random()*800,phase:Math.random()*Math.PI*2},
+  {t:0.42,away:false,timer:1100+Math.random()*800,phase:Math.random()*Math.PI*2},
+  {t:0.62,away:false,timer:900+Math.random()*800,phase:Math.random()*Math.PI*2},
+  {t:0.80,away:false,timer:600+Math.random()*800,phase:Math.random()*Math.PI*2},
+];
+const FLYERS=[];
+function wireY(t){
+  return PIGEON_WIRE_Y0 + (PIGEON_WIRE_SAG * Math.sin(Math.PI*t));
+}
+function drawWire(){
+  const wx0=GAP_X0-2, wx1=GAP_X1+2;
+  for(let cx=wx0;cx<=wx1;cx++) S(cx,Math.floor(wireY((cx-wx0)/(wx1-wx0))),0.17);
+
+  PIGS.forEach(p=>{
+    p.timer--;
+    if(p.timer<=0){
+      p.timer=600+Math.random()*1200;
+      if(!p.away&&Math.random()<0.6){
+        p.away=true;
+        FLYERS.push({x:wx0+p.t*(wx1-wx0),y:wireY(p.t)-1,vx:(Math.random()-0.3)*0.4,vy:-0.28-Math.random()*0.15,life:1,home:p});
+      } else p.away=false;
+    }
+    if(p.away) return;
+    const px3=Math.floor(wx0+p.t*(wx1-wx0)), py3=Math.floor(wireY(p.t));
+    const bob=Math.sin(T*0.04+p.phase)>0.85?1:0;
+    // pigeon: 2×2 body + 1 head
+    FR(px3,py3-2,2,2,0.32);
+    S(px3+2,py3-3-bob,0.28); // head
+  });
+  for(let i=FLYERS.length-1;i>=0;i--){
+    const f=FLYERS[i];
+    f.x+=f.vx; f.y+=f.vy; f.vy+=0.001; f.life-=0.009;
+    if(f.life<=0){FLYERS.splice(i,1);continue;}
+    const flap=Math.floor(T*0.18)%2;
+    S(Math.floor(f.x),Math.floor(f.y),0.32);
+    S(Math.floor(f.x)-1,Math.floor(f.y)-flap,0.20);
+    S(Math.floor(f.x)+1,Math.floor(f.y)-(1-flap),0.20);
+  }
+}
+
+// ════════════════════════════════════════
+// MAIN LOOP
+// ════════════════════════════════════════
+function loop(){
+  px.fill(0); for(let i=3;i<px.length;i+=4) px[i]=255;
+  drawSky();
+  drawDistant();
+  drawWire();
+  drawLeftBuilding();
+  drawRightBuilding();
+  drawStreet();
+  ctx.putImageData(img,0,0);
+  T++; requestAnimationFrame(loop);
+}
+loop();
+
+// ════════════════════════════════════════
+// MUSIC — unchanged from v1, will refine later
+// ════════════════════════════════════════
+let audioCtx = null, masterGain, analyser, analyserFreq;
+let musicOn = false;
+let audioNodes = [];
+
+function midiToFreq(m) { return 440 * Math.pow(2, (m - 69) / 12); }
+
+function makeReverb(ctx, secs, decay) {
+  const len = ctx.sampleRate * secs;
+  const buf = ctx.createBuffer(2, len, ctx.sampleRate);
+  for (let c = 0; c < 2; c++) {
+    const d = buf.getChannelData(c);
+    for (let i = 0; i < len; i++)
+      d[i] = (Math.random()*2-1) * Math.pow(1 - i/len, decay);
+  }
+  const conv = ctx.createConvolver();
+  conv.buffer = buf;
+  return conv;
+}
+
+function playNote(ctx, dest, freq, startT, dur, vol, type='sine') {
+  const o = ctx.createOscillator();
+  const g = ctx.createGain();
+  const f = ctx.createBiquadFilter();
+  o.type = type;
+  o.frequency.value = freq;
+  f.type = 'lowpass';
+  f.frequency.value = freq * 3.5;
+  g.gain.setValueAtTime(0, startT);
+  g.gain.linearRampToValueAtTime(vol, startT + Math.min(2, dur*0.22));
+  g.gain.setValueAtTime(vol, startT + dur - Math.min(2.5, dur*0.3));
+  g.gain.linearRampToValueAtTime(0, startT + dur);
+  o.connect(f); f.connect(g); g.connect(dest);
+  o.start(startT); o.stop(startT + dur + 0.1);
+  audioNodes.push(o, g);
+  if (audioNodes.length > 300) audioNodes.splice(0, 100);
+}
+
+function startHum(ctx, dest) {
+  const bufLen = ctx.sampleRate * 4;
+  const buf = ctx.createBuffer(1, bufLen, ctx.sampleRate);
+  const d = buf.getChannelData(0);
+  let last = 0;
+  for (let i = 0; i < bufLen; i++) {
+    const white = Math.random() * 2 - 1;
+    last = (last + 0.02 * white) / 1.02;
+    d[i] = last * 3.5;
+  }
+  const src = ctx.createBufferSource();
+  src.buffer = buf; src.loop = true;
+  const filt = ctx.createBiquadFilter();
+  filt.type = 'lowpass'; filt.frequency.value = 160; filt.Q.value = 0.5;
+  const g = ctx.createGain(); g.gain.value = 0.05;
+  src.connect(filt); filt.connect(g); g.connect(dest);
+  src.start();
+  audioNodes.push(src, g);
+  const lfo = ctx.createOscillator();
+  const lfoG = ctx.createGain();
+  lfo.frequency.value = 0.015;
+  lfoG.gain.value = 0.02;
+  lfo.connect(lfoG); lfoG.connect(g.gain);
+  lfo.start();
+  audioNodes.push(lfo);
+}
+
+function startDrone(ctx, dry, reverb) {
+  const root = 73.42;
+  function cycle(t) {
+    if (!musicOn) return;
+    const dur = 30;
+    playNote(ctx, dry,    root,       t, dur, 0.13, 'sine');
+    playNote(ctx, reverb, root,       t, dur, 0.05, 'sine');
+    playNote(ctx, reverb, root * 1.5, t, dur, 0.035, 'sine');
+    setTimeout(() => cycle(audioCtx.currentTime), (dur - 1.2) * 1000);
+  }
+  cycle(ctx.currentTime + 0.1);
+}
+
+function startPads(ctx, reverb) {
+  const CHORDS = [
+    [50, 57, 60, 65, 69],
+    [43, 55, 59, 62, 66],
+    [46, 58, 62, 65, 69],
+    [45, 57, 60, 64, 67],
+    [50, 57, 60, 65, 69],
+    [48, 55, 60, 64, 67],
+  ];
+  let ci = 0;
+  function cycle(t) {
+    if (!musicOn) return;
+    const dur = 13;
+    const chord = CHORDS[ci % CHORDS.length];
+    chord.forEach((midi, vi) => {
+      const freq = midiToFreq(midi);
+      const detune = 1 + (vi % 2 === 0 ? 0.0012 : -0.0012);
+      playNote(ctx, reverb, freq * detune, t + vi * 0.12, dur, 0.030, 'sine');
+      if (vi >= 2) playNote(ctx, reverb, freq * 2 * detune, t + vi * 0.15, dur, 0.008, 'triangle');
+    });
+    ci++;
+    setTimeout(() => cycle(audioCtx.currentTime), (dur - 1.5) * 1000);
+  }
+  setTimeout(() => cycle(audioCtx.currentTime), 3000);
+}
+
+function startMelody(ctx, reverb) {
+  const PENTA = [62, 65, 67, 69, 72, 74, 77, 79, 81];
+  function note() {
+    if (!musicOn) return;
+    const midi = PENTA[Math.floor(Math.random() * PENTA.length)];
+    const freq = midiToFreq(midi);
+    const now = audioCtx.currentTime;
+    const dur = 1.2 + Math.random() * 3.5;
+    const o = audioCtx.createOscillator();
+    const g = audioCtx.createGain();
+    const f = audioCtx.createBiquadFilter();
+    o.type = 'triangle';
+    o.frequency.value = freq;
+    f.type = 'bandpass'; f.frequency.value = freq; f.Q.value = 2.5;
+    g.gain.setValueAtTime(0, now);
+    g.gain.linearRampToValueAtTime(0.020, now + 0.05);
+    g.gain.exponentialRampToValueAtTime(0.0001, now + dur);
+    o.connect(f); f.connect(g); g.connect(reverb);
+    o.start(now); o.stop(now + dur + 0.1);
+    audioNodes.push(o, g, f);
+    setTimeout(note, 2500 + Math.random() * 8000);
+  }
+  setTimeout(note, 10000 + Math.random() * 6000);
+}
+
+function startBells(ctx, reverb) {
+  function bell() {
+    if (!musicOn) return;
+    const now = audioCtx.currentTime;
+    const freq = midiToFreq([62, 67, 69, 74][Math.floor(Math.random()*4)]);
+    const dur = 6 + Math.random() * 4;
+    [1, 2.76, 5.4].forEach((mult, i) => {
+      const o = audioCtx.createOscillator();
+      const g = audioCtx.createGain();
+      o.type = 'sine';
+      o.frequency.value = freq * mult;
+      const vol = [0.018, 0.006, 0.002][i];
+      g.gain.setValueAtTime(vol, now);
+      g.gain.exponentialRampToValueAtTime(0.0001, now + dur / (i+1));
+      o.connect(g); g.connect(reverb);
+      o.start(now); o.stop(now + dur + 0.1);
+      audioNodes.push(o, g);
+    });
+    setTimeout(bell, (40 + Math.random() * 80) * 1000);
+  }
+  setTimeout(bell, 30000 + Math.random() * 20000);
+}
+
+function updateEnergy() {
+  if (!analyser) return;
+  analyser.getByteFrequencyData(analyserFreq);
+  let sum = 0;
+  for (let i = 0; i < 32; i++) sum += analyserFreq[i];
+  AUDIO_ENERGY = Math.min(1, sum / (32 * 140));
+  requestAnimationFrame(updateEnergy);
+}
+
+function startMusic() {
+  if (musicOn) return;
+  audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+  masterGain = audioCtx.createGain();
+  masterGain.gain.value = 0;
+  analyser = audioCtx.createAnalyser();
+  analyser.fftSize = 256;
+  analyserFreq = new Uint8Array(analyser.frequencyBinCount);
+
+  const reverb = makeReverb(audioCtx, 7, 2.4);
+  const dry = audioCtx.createGain(); dry.gain.value = 0.5;
+  reverb.connect(masterGain);
+  dry.connect(masterGain);
+  masterGain.connect(analyser);
+  analyser.connect(audioCtx.destination);
+
+  musicOn = true;
+  startHum(audioCtx, masterGain);
+  startDrone(audioCtx, dry, reverb);
+  startPads(audioCtx, reverb);
+  startMelody(audioCtx, reverb);
+  startBells(audioCtx, reverb);
+  updateEnergy();
+
+  masterGain.gain.setValueAtTime(0, audioCtx.currentTime);
+  masterGain.gain.linearRampToValueAtTime(0.88, audioCtx.currentTime + 4);
+
+  document.getElementById('start-btn').style.opacity = '0';
+  setTimeout(() => document.getElementById('start-btn').style.display = 'none', 1200);
+}
+
+</script>
+</body>
+</html>
